@@ -154,13 +154,31 @@ function recoverBody(text) {
   return null
 }
 
+// 请求体大小上限按路径分档：
+//   - 转发给上游的对话/生图（/v1 与 /api/v1 的 chat、images）：大上下文、
+//     base64 内联图片都可能很大，保留 50MB；
+//   - 其它管理类 /api/*（登录、配置、账号…）：1MB 绰绰有余，降到 2MB。
+//     这些接口多数需要认证，但登录/注册是公开的——不设小上限时，一个未认证
+//     POST 就能让服务每个请求吃进最多 50MB 内存（配合 body-parser 的 DoS 是放大面）。
+//   - 其余（非 /api 路径，如静态资源走 GET，不解析 body）：维持 50MB 不影响。
+const BODY_LIMIT_FORWARD = 50 * 1024 * 1024 // 转发上游：大 prompt / 图片
+const BODY_LIMIT_MANAGE = 2 * 1024 * 1024 // 管理接口：1–2MB 足够
+function bodyLimitFor(path) {
+  const isForward =
+    path === '/v1/chat/completions' || path === '/api/v1/chat/completions' ||
+    path === '/v1/images/generations' || path === '/api/v1/images/generations'
+  if (isForward) return BODY_LIMIT_FORWARD
+  if (path.startsWith('/api/')) return BODY_LIMIT_MANAGE
+  return BODY_LIMIT_FORWARD
+}
+
 async function jsonBody(req, res, next) {
   const ct = req.headers['content-type'] || ''
   if (req.method === 'GET' || req.method === 'HEAD' || (!ct.includes('application/json') && !ct.includes('text/plain'))) {
     return next()
   }
   try {
-    const raw = await _readRawBody(req, res, 50 * 1024 * 1024)
+    const raw = await _readRawBody(req, res, bodyLimitFor(req.path))
     req._rawBody = raw
     const text = raw.toString('utf8')
     // 空请求体不是错误：前端对所有请求统一带 Content-Type: application/json，
@@ -208,7 +226,8 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: { message: '客户端在请求体传输完成前断开了连接，请重试' } })
   }
   if (err.type === 'entity.too.large') {
-    return res.status(413).json({ error: { message: '请求体过大（超过 50MB 限制）' } })
+    const mb = Math.round(bodyLimitFor(req.path) / (1024 * 1024))
+    return res.status(413).json({ error: { message: `请求体过大（超过 ${mb}MB 限制）` } })
   }
   return next(err)
 })

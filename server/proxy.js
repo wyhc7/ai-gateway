@@ -10,7 +10,7 @@ import { isWorkbuddyProtocol, workbuddyHeaders, workbuddyChatBaseFor, shapeWorkb
 import { fetchWorkbuddyCatalog, mergeWorkbuddyCatalogs } from './workbuddy-catalog.js'
 import { expandContextTierModels } from './workbuddy-core.js'
 import { detectRiskControl, riskFlagOf } from './risk-control.js'
-import { writeFileSync } from 'node:fs'
+import { writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { SUBSCRIPTION_PLANS } from './subscription-plans.js'
 import { filterModelsForProvider, IMAGE_ONLY_FALLBACK_MODELS } from './providers-image-only.js'
 
@@ -849,6 +849,43 @@ function clearRiskFlag(key) {
   return true
 }
 
+// 11128 dump 的保留策略：最多留 KEEP 个文件，且总大小不超过 MAX_TOTAL 字节。
+//
+// 背景：每次上游回 400 都会把完整请求体（含用户对话内容）落一份 wb11128-*.json。
+// 这些文件是排查 11128 的证据，但没有任何上限时会长年累积——撑爆磁盘、
+// 且长期留存用户隐私内容。保留最近若干份足够（11128 是罕见事件，最新的几份
+// 就能定位），更早的删掉。按修改时间从新到旧保留，超出数量或总量就删最旧的。
+const WB11128_KEEP = 10
+const WB11128_MAX_TOTAL_BYTES = 20 * 1024 * 1024 // 20MB
+export function pruneWorkbuddyDumps(dir) {
+  let files
+  try {
+    files = readdirSync(dir)
+      .filter((f) => /^wb11128-\d+\.json$/.test(f))
+      .map((f) => {
+        const p = dir + '/' + f
+        let mtime = 0
+        let size = 0
+        try { const st = statSync(p); mtime = st.mtimeMs; size = st.size } catch { /* 跳过读不到的 */ }
+        return { p, mtime, size }
+      })
+      // 从新到旧
+      .sort((a, b) => b.mtime - a.mtime)
+  } catch {
+    return // 目录读不了就什么都不做，绝不影响主流程
+  }
+  let total = 0
+  let kept = 0
+  for (const f of files) {
+    kept += 1
+    total += f.size
+    // 超过数量上限或总量上限：当前及更旧的都删
+    if (kept > WB11128_KEEP || total > WB11128_MAX_TOTAL_BYTES) {
+      try { unlinkSync(f.p) } catch { /* 删失败忽略 */ }
+    }
+  }
+}
+
 function applyCooldown(provider, key, status) {
   // 免凭据通道只有一个共享的占位 Key，给它打冷却等于把整个平台冻住，
   // 而这类请求失败多是上游抖动、几秒后即恢复。健康度交给 markResult 记录。
@@ -1492,9 +1529,15 @@ async function forwardWithFailover(provider, kind, body, res) {
       // PrivateTmp=true 会放进私有命名空间，外面看不到、重启就清空。
       if (resp.status === 400 && isWorkbuddyProtocol(provider.protocol) && kind === 'chat') {
         try {
-          const dumpPath = (process.env.DATA_DIR || '/opt/ai-gateway/data') + '/wb11128-' + Date.now() + '.json'
+          const dir = process.env.DATA_DIR || '/opt/ai-gateway/data'
+          const dumpPath = dir + '/wb11128-' + Date.now() + '.json'
           writeFileSync(dumpPath, typeof upstreamBody === 'string' ? upstreamBody : JSON.stringify(upstreamBody))
           console.warn('[11128 落盘] 完整请求体已保存: ' + dumpPath)
+          // 每次落盘后清理旧 dump：只留最近 N 个 + 总大小封顶。
+          // 否则每次 400 都存一份含用户对话内容的完整请求体，长期跑会撑爆磁盘
+          // 且无谓留存隐私数据。保留最近若干份足够排查——11128 是「等它自己掉下来」
+          // 的罕见事件，留最新几份就能看。
+          pruneWorkbuddyDumps(dir)
         } catch { /* 落盘失败不影响主流程 */ }
       }
 

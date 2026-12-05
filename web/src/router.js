@@ -1,13 +1,16 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import Dashboard from './views/Dashboard.vue'
-import Providers from './views/Providers.vue'
-import ApiKeys from './views/ApiKeys.vue'
-import TestChat from './views/TestChat.vue'
-import ImageGen from './views/ImageGen.vue'
-import Logs from './views/Logs.vue'
-import SystemUpdate from './views/SystemUpdate.vue'
-import Accounts from './views/Accounts.vue'
-import UserDashboard from './views/UserDashboard.vue'
+// 路由懒加载：每个页面拆成独立 chunk，首屏只加载当前路由那一份，而不是把
+// 全部 10 个页面（Providers 2400+ 行、Logs、Accounts 等）打成一个大包一起下载。
+// 之前是顶部全量 import——首屏体积翻好几倍，弱网/移动端首屏明显慢。
+const Dashboard = () => import('./views/Dashboard.vue')
+const Providers = () => import('./views/Providers.vue')
+const ApiKeys = () => import('./views/ApiKeys.vue')
+const TestChat = () => import('./views/TestChat.vue')
+const ImageGen = () => import('./views/ImageGen.vue')
+const Logs = () => import('./views/Logs.vue')
+const SystemUpdate = () => import('./views/SystemUpdate.vue')
+const Accounts = () => import('./views/Accounts.vue')
+const UserDashboard = () => import('./views/UserDashboard.vue')
 import { authState, isAdmin } from './auth-state.js'
 
 // requiresAdmin：普通用户连组件都不挂载，避免管理页先发一批 /api/status 吃 403
