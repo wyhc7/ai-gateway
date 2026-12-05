@@ -11,6 +11,7 @@ import {
   bridgeBaseOf,
   proxyAccountsRequest,
   sanitizeAccounts,
+  resolveDeleteTokens,
   collectAccountsForExport,
   restoreAccountsFromBackup
 } from './chatgpt-accounts.js'
@@ -1700,19 +1701,47 @@ app.post('/api/chatgpt-accounts/refresh', api(async (req, res) => {
   }
 }))
 
+// 删除账号。上游只认完整 access_token，但前端（sanitizeAccounts）只拿到
+// email 与 token_tail（token 后 6 位），拿不到完整 token —— 所以这里除了
+// 直接给 tokens，还支持按标识删：targets=[{email?, token_tail?}]（前端按钮走这条，
+// 精确匹配）、emails / token_tails（旧集合写法）。服务端先拉一次全量账号，
+// 用 resolveDeleteTokens 反查出完整 token，再转发给上游删。
 app.delete('/api/chatgpt-accounts', api(async (req, res) => {
   const provider = resolveBridgeTarget(req, res)
   if (!provider) return
-  const tokens = Array.isArray(req.body?.tokens) ? req.body.tokens.map((t) => String(t || '').trim()).filter(Boolean) : []
-  if (tokens.length === 0) {
-    return res.status(400).json({ error: { message: '删除账号需要提供 tokens（上游按 token 定位，不接受邮箱）' } })
+  const direct = Array.isArray(req.body?.tokens) ? req.body.tokens.map((t) => String(t || '').trim()).filter(Boolean) : []
+  const targets = Array.isArray(req.body?.targets) ? req.body.targets : []
+  const emails = Array.isArray(req.body?.emails) ? req.body.emails : []
+  const tokenTails = Array.isArray(req.body?.token_tails) ? req.body.token_tails : []
+  const hasSelector = targets.length > 0 || emails.length > 0 || tokenTails.length > 0
+  if (direct.length === 0 && !hasSelector) {
+    return res.status(400).json({ error: { message: '请提供要删除的账号标识（targets，或 emails / token_tails，或 tokens）' } })
   }
   try {
+    let tokens = direct
+    if (hasSelector) {
+      const list = await proxyAccountsRequest(provider, 'GET', '/api/accounts')
+      if (list.status !== 200) {
+        return res.status(list.status).json({ error: { message: list.body?.error?.message || `读取账号列表失败（HTTP ${list.status}），无法按邮箱/token 尾号删除` } })
+      }
+      const items = Array.isArray(list.body?.items) ? list.body.items : (Array.isArray(list.body) ? list.body : [])
+      tokens = resolveDeleteTokens(items, { targets, emails, tokenTails, direct })
+      if (tokens.length === 0) {
+        return res.status(404).json({ error: { message: '没有匹配到要删除的账号（可能已被删除或标识不对）' } })
+      }
+    }
     const up = await proxyAccountsRequest(provider, 'DELETE', '/api/accounts', { tokens })
     if (up.status !== 200) {
       return res.status(up.status).json({ error: { message: up.body?.error?.message || `转换层返回 HTTP ${up.status}` } })
     }
-    res.json({ ok: true })
+    addLog({
+      type: 'provider',
+      method: 'DELETE',
+      path: '/api/chatgpt-accounts',
+      status: 200,
+      detail: `从转换层 ${provider.name} 删除 ${tokens.length} 个生图账号`
+    })
+    res.json({ ok: true, deleted: tokens.length })
   } catch (e) {
     bridgeError(res, e)
   }

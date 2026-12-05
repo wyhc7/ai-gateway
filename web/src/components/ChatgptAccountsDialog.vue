@@ -139,6 +139,27 @@
             <span class="ca-muted">{{ row.access_expires_at ? fmtTime(row.access_expires_at) : '—' }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="操作" width="70" align="center" fixed="right">
+          <template #default="{ row }">
+            <el-popconfirm
+              :title="`删除账号「${row.email || '（无邮箱）'}」？此操作会从转换层账号池移除，不可撤销`"
+              confirm-button-text="删除"
+              cancel-button-text="取消"
+              confirm-button-type="danger"
+              width="280"
+              @confirm="removeAccount(row)"
+            >
+              <template #reference>
+                <el-button
+                  text
+                  size="small"
+                  type="danger"
+                  :loading="deletingTail === row.token_tail"
+                >删除</el-button>
+              </template>
+            </el-popconfirm>
+          </template>
+        </el-table-column>
       </el-table>
 
       <div v-else class="ca-empty">
@@ -276,6 +297,8 @@ const providerId = computed(() => props.provider?.id || '')
 const accounts = ref([])
 const bridgeInfo = ref({})
 const loading = ref(false)
+// 正在删除的账号（用 token_tail 标记，同一时间只删一个，避免重复点）
+const deletingTail = ref('')
 
 const step = ref(0)
 const emailHint = ref('')
@@ -368,6 +391,34 @@ async function load() {
     accounts.value = []
   } finally {
     loading.value = false
+  }
+}
+
+// 删除一个生图账号。前端只有 email 与 token_tail（后 6 位），没有完整 token，
+// 所以传 token_tail 让服务端反查出完整 token 再删——比按 email 删更精确
+// （同一邮箱可能有多个号）。删完重新拉列表，让额度/统计同步刷新。
+async function removeAccount(row) {
+  if (deletingTail.value) return
+  const tail = row?.token_tail || ''
+  if (!tail) {
+    ElMessage.warning('这个账号缺少 token 尾号，无法精确定位删除，请刷新后重试')
+    return
+  }
+  deletingTail.value = tail
+  try {
+    // 传 targets：每个目标可带 email / token_tail，服务端精确匹配（两者都给就 AND，
+    // 避免「同一邮箱多个号」时误删整片）。前端只有尾号也能删。
+    const target = { token_tail: tail }
+    if (row.email) target.email = String(row.email).toLowerCase()
+    const data = await api.deleteChatgptAccounts(providerId.value, { targets: [target] })
+    const n = data?.deleted ?? 1
+    ElMessage.success(`已删除 ${n} 个账号${row.email ? `（${row.email}）` : ''}`)
+    emit('changed')
+    await load()
+  } catch (e) {
+    ElMessage.error(e?.message || '删除账号失败')
+  } finally {
+    deletingTail.value = ''
   }
 }
 

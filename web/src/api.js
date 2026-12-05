@@ -177,8 +177,13 @@ export const api = {
     request('/api/chatgpt-accounts/import', { method: 'POST', body: JSON.stringify({ provider_id: providerId, tokens }) }),
   refreshChatgptAccounts: (providerId, tokens) =>
     request('/api/chatgpt-accounts/refresh', { method: 'POST', body: JSON.stringify({ provider_id: providerId, tokens }) }),
-  deleteChatgptAccounts: (providerId, tokens) =>
-    request('/api/chatgpt-accounts', { method: 'DELETE', body: JSON.stringify({ provider_id: providerId, tokens }) }),
+  // 删除生图账号：可按 tokens（全量）、targets=[{email?, token_tail?}]（精确，前端按钮走这条）
+  // 或旧集合写法 emails / token_tails。服务端按标识反查完整 token 再删。
+  deleteChatgptAccounts: (providerId, { tokens, emails, tokenTails, targets } = {}) =>
+    request('/api/chatgpt-accounts', {
+      method: 'DELETE',
+      body: JSON.stringify({ provider_id: providerId, tokens, emails, token_tails: tokenTails, targets })
+    }),
   startChatgptOauth: (providerId, emailHint) =>
     request('/api/chatgpt-accounts/oauth/start', { method: 'POST', body: JSON.stringify({ provider_id: providerId, email_hint: emailHint || '' }) }),
   finishChatgptOauth: (providerId, sessionId, callback) =>

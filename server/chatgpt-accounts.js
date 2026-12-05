@@ -241,6 +241,56 @@ export function sanitizeAccounts(payload) {
 }
 
 // ---------------------------------------------------------------------------
+// 删除账号：把前端能给的「标识」解析成上游认的完整 token
+// ---------------------------------------------------------------------------
+//
+// 上游 DELETE /api/accounts 只认完整 access_token，但前端 sanitizeAccounts 只
+// 返回 email 与 token_tail（后 6 位）——拿不到完整 token（这是刻意的：token
+// 等同账号密码，不该回到浏览器）。所以删之前先用这份列表反查出完整 token。
+//
+// 三种标识：
+//   targets: [{email?, token_tail?}] —— 逐个精确匹配（两者都给则 AND）；
+//            这是前端删除按钮用的，能精确删「同一邮箱多个号」里的某一个。
+//   emails / token_tails: [string]   —— 旧的集合写法，命中任一即删（供脚本）。
+//   direct tokens                    —— 直接指定完整 token（内部/迁移场景）。
+//
+// @param {object[]} items   上游 GET /api/accounts 返回的账号条目
+// @param {object}   sel     { targets?, emails?, tokenTails?, direct? }
+// @returns {string[]}       要删除的完整 access_token 列表（去重）
+export function resolveDeleteTokens(items, sel = {}) {
+  const list = Array.isArray(items) ? items : []
+  const direct = Array.isArray(sel.direct) ? sel.direct.map((t) => String(t || '').trim()).filter(Boolean) : []
+  const targets = Array.isArray(sel.targets)
+    ? sel.targets
+        .map((t) => ({ email: String(t?.email || '').trim().toLowerCase(), tail: String(t?.token_tail || '').trim() }))
+        .filter((t) => t.email || t.tail)
+    : []
+  const emails = Array.isArray(sel.emails) ? sel.emails.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean) : []
+  const tails = Array.isArray(sel.tokenTails) ? sel.tokenTails.map((s) => String(s || '').trim()).filter(Boolean) : []
+
+  // 没有需要反查的标识时，直接用传入的 tokens
+  if (targets.length === 0 && emails.length === 0 && tails.length === 0) {
+    return [...new Set(direct)]
+  }
+
+  const wanted = new Set(direct)
+  for (const a of list) {
+    const at = String(a?.access_token || a?.accessToken || '')
+    if (!at) continue
+    const em = String(a?.email || '').trim().toLowerCase()
+    const tail = at.slice(-6)
+    const hitTarget = targets.some((t) => {
+      if (t.email && t.tail) return em === t.email && tail === t.tail
+      if (t.email) return em === t.email
+      return tail === t.tail
+    })
+    const hitLegacy = (emails.length > 0 && emails.includes(em)) || (tails.length > 0 && tails.includes(tail))
+    if (hitTarget || hitLegacy) wanted.add(at)
+  }
+  return [...wanted]
+}
+
+// ---------------------------------------------------------------------------
 // 账号池随「平台导入导出」一起走
 // ---------------------------------------------------------------------------
 //

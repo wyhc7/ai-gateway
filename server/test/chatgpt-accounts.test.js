@@ -11,7 +11,8 @@ import {
   pickBridgeProvider,
   sanitizeAccounts,
   normalizeLimits,
-  imageLimitOf
+  imageLimitOf,
+  resolveDeleteTokens
 } from '../chatgpt-accounts.js'
 import { isBridgeProvider } from '../providers-image-only.js'
 
@@ -182,4 +183,43 @@ test('额度用完时 image_quota 是 0 而不是 null', () => {
   })
   assert.equal(out[0].image_quota, 0, '0 是有效额度，不能被 ?? 掉')
   assert.equal(out[0].quota_reset_at, '2026-10-24T00:00:00Z')
+})
+
+// --- 删除账号：把前端给的标识解析成完整 token ---
+
+test('resolveDeleteTokens：按 token_tail 精确定位', () => {
+  const items = [
+    { email: 'a@x.com', access_token: 'sk-a-ENDAAA' },
+    { email: 'b@x.com', access_token: 'sk-b-ENDBBB' }
+  ]
+  assert.deepEqual(resolveDeleteTokens(items, { tokenTails: ['ENDAAA'] }), ['sk-a-ENDAAA'])
+})
+
+test('resolveDeleteTokens：同一邮箱多个号时，email+尾号 AND 只删指定的那个', () => {
+  const items = [
+    { email: 'same@x.com', access_token: 'sk-1-TAIL11' },
+    { email: 'same@x.com', access_token: 'sk-2-TAIL22' }
+  ]
+  // 只给 email 会全删；加尾号后精确到一个
+  assert.deepEqual(resolveDeleteTokens(items, { targets: [{ email: 'same@x.com', token_tail: 'TAIL22' }] }), ['sk-2-TAIL22'])
+  // 只给 email：命中该邮箱全部
+  assert.equal(resolveDeleteTokens(items, { targets: [{ email: 'same@x.com' }] }).length, 2)
+})
+
+test('resolveDeleteTokens：直接给 tokens 原样返回；无标识但给 tokens 也走 token', () => {
+  assert.deepEqual(resolveDeleteTokens([], { direct: ['sk-x'] }), ['sk-x'])
+  // 无选择器、无 direct → 空
+  assert.deepEqual(resolveDeleteTokens([{ access_token: 'sk-x' }], {}), [])
+})
+
+test('resolveDeleteTokens：标识匹配不到时返回空（路由据此报 404）', () => {
+  const items = [{ email: 'a@x.com', access_token: 'sk-a-ENDAAA' }]
+  assert.deepEqual(resolveDeleteTokens(items, { tokenTails: ['NOPE00'] }), [])
+})
+
+test('resolveDeleteTokens：结果去重', () => {
+  const items = [{ email: 'a@x.com', access_token: 'sk-a-ENDAAA' }]
+  // targets 与旧集合同时命中同一个号，只返回一次
+  const out = resolveDeleteTokens(items, { targets: [{ token_tail: 'ENDAAA' }], tokenTails: ['ENDAAA'] })
+  assert.deepEqual(out, ['sk-a-ENDAAA'])
 })
