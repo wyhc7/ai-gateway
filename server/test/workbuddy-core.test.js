@@ -364,11 +364,15 @@ describe('凭据解析与 JWT 兜底', () => {
     assert.equal(out, null)
   })
 
-  // 导出文件里的 expiresAt 是**秒**（1795260343），网关内部 expires_at 一律毫秒。
+  // 导出文件里的 expiresAt 是**秒**时间戳，网关内部 expires_at 一律毫秒。
   // 直接原样取走会让下游减 Date.now() 得负数 → 0 → workbuddyTokenNeedsRefresh 判
   // false → 账号永不主动续期。这条就是那个事故的钉子。
+  //
+  // ⚠️ 时间戳必须相对当前时间动态生成，不能写死。早先这里硬编码 1795260343
+  // （= 2026-11-21），到了一个多月后就成了过去时间，`> Date.now()` 断言自然失败
+  // ——测试随日历「老化」，与代码对错无关。改成「一天后的整秒」永远在未来。
   test('导出文件的 expiresAt 是秒时，解析结果必须是毫秒', () => {
-    const sec = 1795260343
+    const sec = Math.floor(Date.now() / 1000) + 86400 // 一天后，秒级
     const out = parseWorkbuddyAuthFile(JSON.stringify({
       uid: 'u-sec', accessToken: 'at-sec', expiresAt: sec
     }))
@@ -378,7 +382,7 @@ describe('凭据解析与 JWT 兜底', () => {
   })
 
   test('expiresAt 已经是毫秒时不被二次放大', () => {
-    const ms = 1795260343000
+    const ms = (Math.floor(Date.now() / 1000) + 86400) * 1000 // 一天后，毫秒级
     const out = parseWorkbuddyAuthFile(JSON.stringify({ uid: 'u-ms', accessToken: 'at-ms', expiresAt: ms }))
     assert.equal(out.expires_at, ms)
   })
