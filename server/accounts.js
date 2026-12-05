@@ -356,7 +356,14 @@ export function createAccount({ username, password, role = 'user', note = '', al
 // 混在一起会出现「注册成功也被算进登录失败次数」的怪事。
 const REGISTER_MAX_PER_IP = 5
 const REGISTER_WINDOW_MS = 60 * 60 * 1000
+// 全站熔断：单 IP 5/小时挡不住「换一堆 IP / 挂代理」的刷号。再加一道全站总量上限，
+// 超过就暂时关闭注册入口（返回 429），避免开放注册后账号表被短时间刷爆。
+// 用环境变量可调，管理员按需放大或关掉（设 0 表示不限）。
+const REGISTER_GLOBAL_MAX = Number.isFinite(Number(process.env.REGISTER_GLOBAL_MAX))
+  ? Number(process.env.REGISTER_GLOBAL_MAX)
+  : 50
 const registerHits = new Map()
+const registerGlobal = { count: 0, resetAt: 0 }
 
 function registerRateKey(ip) {
   return `reg|${String(ip || '?')}`
@@ -365,6 +372,18 @@ function registerRateKey(ip) {
 function checkRegisterRate(ip) {
   const key = registerRateKey(ip)
   const now = Date.now()
+  // 先「只看不写」把两道闸都判一遍，都通过才一起自增。
+  // 否则先增了全站计数、再被单 IP 上限拦下，就会白白吃掉一个全站名额。
+  if (REGISTER_GLOBAL_MAX > 0) {
+    if (now >= registerGlobal.resetAt) {
+      registerGlobal.count = 0
+      registerGlobal.resetAt = now + REGISTER_WINDOW_MS
+    }
+    if (registerGlobal.count >= REGISTER_GLOBAL_MAX) {
+      const mins = Math.ceil((registerGlobal.resetAt - now) / 60000)
+      throw fail(429, `本站注册量已达上限，请 ${mins} 分钟后再试或联系管理员`)
+    }
+  }
   let rec = registerHits.get(key)
   if (!rec || now >= rec.resetAt) {
     rec = { count: 0, resetAt: now + REGISTER_WINDOW_MS }
@@ -374,7 +393,9 @@ function checkRegisterRate(ip) {
     const mins = Math.ceil((rec.resetAt - now) / 60000)
     throw fail(429, `注册过于频繁，请 ${mins} 分钟后再试`)
   }
+  // 两道闸都过了，才各自 +1
   rec.count += 1
+  if (REGISTER_GLOBAL_MAX > 0) registerGlobal.count += 1
   return key
 }
 
@@ -382,6 +403,14 @@ function checkRegisterRate(ip) {
 function refundRegisterRate(key) {
   const rec = registerHits.get(key)
   if (rec && rec.count > 0) rec.count -= 1
+  if (registerGlobal.count > 0) registerGlobal.count -= 1
+}
+
+// 仅测试用：清空注册限流状态，避免全站配额在多个用例间累计串扰。
+export function __resetRegistrationRatesForTest() {
+  registerHits.clear()
+  registerGlobal.count = 0
+  registerGlobal.resetAt = 0
 }
 
 export function registerAccount({ username, password, note = '' }, clientIp) {

@@ -165,6 +165,7 @@
           maxlength="32"
           @keyup.enter="submitGate"
         />
+        <div v-if="fieldErr.username" class="field-note field-err">{{ fieldErr.username }}</div>
       </el-form-item>
       <el-form-item :label="gateMode === 'login' ? '密码' : '设置密码'">
         <el-input
@@ -175,9 +176,11 @@
           show-password
           @keyup.enter="submitGate"
         />
+        <div v-if="fieldErr.password" class="field-note field-err">{{ fieldErr.password }}</div>
       </el-form-item>
       <el-form-item v-if="gateMode === 'register'" label="确认密码">
         <el-input v-model="gateForm.confirm" type="password" autocomplete="new-password" placeholder="再输一次" show-password @keyup.enter="submitGate" />
+        <div v-if="fieldErr.confirm" class="field-note field-err">{{ fieldErr.confirm }}</div>
       </el-form-item>
       <el-form-item v-if="gateMode === 'setup'" label="确认密码">
         <el-input v-model="gateForm.confirm" type="password" autocomplete="new-password" placeholder="再输一次" show-password @keyup.enter="submitGate" />
@@ -308,6 +311,28 @@ const gateValid = computed(() => {
   if (gateMode.value === 'setup') return f.confirm === f.password && Boolean(f.adminKey.trim())
   if (gateMode.value === 'register') return f.confirm === f.password
   return true
+})
+
+// 实时校验提示：按钮禁用只是「不让点」，但不告诉用户为什么不能点。
+// 注册/初始化时边输边给具体原因，比提交后才报错体验好得多。
+// 只在「用户已经开始填了这一格」之后才提示，避免一进来就满屏红字。
+const USERNAME_HINT_RE = /^[\p{L}\p{N}._-]{2,32}$/u
+const fieldErr = computed(() => {
+  const f = gateForm.value
+  const mode = gateMode.value
+  if (mode !== 'register' && mode !== 'setup') return {}
+  const err = {}
+  const name = f.username.trim()
+  if (name && !USERNAME_HINT_RE.test(name.toLowerCase())) {
+    err.username = '用户名需 2–32 位，只能用中英文、数字、点、下划线或连字符'
+  }
+  if (f.password && f.password.length < passwordMin.value) {
+    err.password = `密码至少 ${passwordMin.value} 位`
+  }
+  if (f.confirm && f.password && f.confirm !== f.password) {
+    err.confirm = '两次输入的密码不一致'
+  }
+  return err
 })
 
 function switchToRegister() {
@@ -454,6 +479,16 @@ async function submitGate() {
         : mode === 'register' ? `注册成功，欢迎 ${out.account.username}`
           : `欢迎回来，${out.account.username}`
     )
+    // 注册成功后，很多人不知道「为什么调不通」——余额是 0。这里再明确提一句，
+    // 免得他们以为注册完就能直接用。落地页（我的仪表盘）会标出余额与 Key 入口。
+    if (mode === 'register') {
+      ElMessage({
+        message: '账号初始余额为 0。请先联系管理员充值，再在「我的仪表盘」生成调用密钥，即可开始调用接口。',
+        type: 'info',
+        duration: 6000,
+        showClose: true
+      })
+    }
   } catch (e) {
     gateError.value = e?.message || '操作失败，请重试'
   } finally {
@@ -627,6 +662,8 @@ function onNav() {
 
 .gate-hint { margin: 0 0 16px; font-size: 13px; line-height: 1.7; color: var(--ink-3); }
 .field-note { margin-top: 5px; font-size: 11.5px; line-height: 1.6; color: var(--ink-4); }
+/* 实时校验错误：比普通 hint 更醒目一点，用危险色，紧跟对应输入框下方 */
+.field-note.field-err { color: var(--danger, #d9534f); }
 .fallback-line { margin: 2px 0 0; }
 .link-btn {
   border: none;

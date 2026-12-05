@@ -15,6 +15,8 @@ const state = store.state
 beforeEach(() => {
   state.accounts = []
   state.registration = { enabled: false }
+  // 清掉注册限流状态：全站配额与每 IP 配额都会跨用例累计，不清会串扰。
+  acc.__resetRegistrationRatesForTest()
 })
 
 const IP = () => `10.0.0.${Math.floor(Math.random() * 250) + 1}`
@@ -113,5 +115,24 @@ describe('每 IP 每小时配额', () => {
     // ipA 满了，换一个 IP 照样能注册
     const ipB = IP()
     assert.doesNotThrow(() => acc.registerAccount({ username: 'b0', password: 'long-enough-pw' }, ipB))
+  })
+})
+
+describe('全站配额熔断（防换 IP 刷号）', () => {
+  test('不同 IP 各注册后，全站总量到上限就 429', () => {
+    // 默认 REGISTER_GLOBAL_MAX=50。每个 IP 注册 1 个，注册满后第 51 个应被拦。
+    // 为控制用例时长，这里只验证「到上限后即使换新 IP 也被拦」这一核心语义。
+    const MAX = 50
+    let registered = 0
+    for (let i = 0; i < MAX; i++) {
+      acc.registerAccount({ username: `g${i}`, password: 'long-enough-pw' }, IP())
+      registered++
+    }
+    assert.equal(registered, MAX)
+    // 全站已满：换一个全新 IP 也应 429（这是与「仅按 IP」相比新增的防护）
+    assert.throws(
+      () => acc.registerAccount({ username: 'overflow', password: 'long-enough-pw' }, IP()),
+      (e) => e.status === 429 && /上限/.test(e.message)
+    )
   })
 })
