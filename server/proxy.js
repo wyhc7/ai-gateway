@@ -883,33 +883,67 @@ function applyCooldown(provider, key, status) {
 // /v3/config。两边的模型名也是两套——国际版是 fast-model 这种抽象别名，
 // 与国内的 glm-5.3 一个都不重叠，所以必须分别取再合并，只用第一个可用 Key
 // 会把另一个 realm 整份漏掉。
+// 目录刷新时某个 realm 里 Key 的健康度排序（越小越先用）。
+//
+// ⚠️ 为什么不能像以前那样「每个 realm 取第一个 Key」：
+// 凭据过期的账号（expires_at 已过）只要还在 keys 数组里、又没被禁用，就会被当成
+// 数据来源。实测（2026-12-05，国内版）：第一个 Key 是过期 15 天的账号，刷新永远
+// 命中它 —— 上游返回的清单缺 contextWindow.supportedLengths，于是 context_options
+// 为空、上下文档位别名（glm-5.3-1m）永远生不出来；而换成同期健康的账号刷新，三档
+// 齐全。根因不是代码逻辑，是「挑 Key 没看健康度」。
+//
+// 排序：未过期(0) 优于已过期(1)；未冷却(0) 优于冷却中(2)；非风控(0) 优于风控(3)。
+function catalogKeyRank(key) {
+  const now = Date.now()
+  const expired = key.expires_at && Number(key.expires_at) > 0 && Number(key.expires_at) <= now ? 1 : 0
+  const cooling = key.cooldown_until && key.cooldown_until > now ? 2 : 0
+  const risk = key.risk_flag ? 3 : 0
+  return expired + cooling + risk
+}
+
 export async function refreshWorkbuddyCatalog(provider) {
+  // 按 realm 收集**全部**可用候选 Key，而不是每个 realm 只留第一个。
   const byRealm = new Map()
   for (const key of provider.keys || []) {
     if (!key.enabled || key.type !== 'oauth' || !key.access_token) continue
     const realm = workbuddyRealmFor(key.domain)
-    // 一个 realm 一个 Key 就够：同 realm 的账号拿到的目录是同一份
-    if (!byRealm.has(realm)) byRealm.set(realm, key)
+    if (!byRealm.has(realm)) byRealm.set(realm, [])
+    byRealm.get(realm).push(key)
   }
   if (byRealm.size === 0) return null
+  // realm 内按健康度排序，健康的排前面
+  for (const list of byRealm.values()) list.sort((a, b) => catalogKeyRank(a) - catalogKeyRank(b))
 
   const entries = []
   const notes = []
-  for (const [realm, key] of byRealm) {
-    let catalog
-    try {
-      // 一次取齐：企业端点（清单，给得最全）+ /v3/config（倍率与促销）。
-      // 两个端点下发的 id 集合不同，取并集在 catalog 层完成。
-      catalog = await fetchWorkbuddyCatalog(key, provider)
-    } catch (err) {
-      // 凭据失效是硬失败：这个账号不该再被当成数据来源，
-      // 如实记下来让用户去处理，不能降级成「这个 realm 没数据」后装作无事发生
-      if (err.auth_failed) {
-        notes.push(`${realm}：账号「${key.name || '未命名'}」凭据失效（${err.message}），该 realm 的目录未更新`)
-        provider.model_rates_error = `${realm} 账号凭据失效：${err.message}`
+  for (const [realm, keyList] of byRealm) {
+    let catalog = null
+    let lastErr = null
+    // 依次尝试该 realm 的候选 Key：某个号失效/取不到就换下一个，
+    // 直到拿到一份目录为止（同 realm 各账号目录相同，任一个成功即可）。
+    for (const key of keyList) {
+      try {
+        // 一次取齐：企业端点（清单，给得最全）+ /v3/config（倍率与促销）。
+        // 两个端点下发的 id 集合不同，取并集在 catalog 层完成。
+        catalog = await fetchWorkbuddyCatalog(key, provider)
+        break
+      } catch (err) {
+        lastErr = err
+        // 凭据失效：换下一个号再试，别让一个过期账号拖垮整个 realm 的目录。
+        if (err.auth_failed) {
+          notes.push(`${realm}：账号「${key.name || '未命名'}」凭据失效（${err.message}），已改用其它账号`)
+          continue
+        }
+        notes.push(`${realm}：账号「${key.name || '未命名'}」取目录失败（${err.message}），已改用其它账号`)
         continue
       }
-      notes.push(`${realm}：模型配置不可用（${err.message}）`)
+    }
+    if (!catalog) {
+      // 该 realm 所有候选都失败：如实记录，不假装这个 realm 没数据。
+      if (lastErr?.auth_failed) {
+        provider.model_rates_error = `${realm} 账号凭据失效：${lastErr.message}`
+      }
+      notes.push(`${realm}：所有账号均无法取到目录${lastErr ? `（${lastErr.message}）` : ''}`)
       continue
     }
     for (const note of catalog.notes) notes.push(`${realm}：${note}`)
