@@ -219,7 +219,10 @@
                   <template v-else>模型为空，点击「刷新」自动从平台拉取。</template>
                 </div>
                 <div v-else class="model-list">
-                  <div v-for="m in p.models" :key="m.id" class="model-item" :class="{ 'model-non-chat': isNonChat(m) }">
+                  <!-- 只渲染「基础模型」行。多档上下文展开出来的别名（glm-5.3-600k、
+                       glm-5.3-1m）不再各占一行——那会让同一个模型在下拉里看起来像
+                       三个不同型号。它们改由基础行上的「上下文」下拉来选。 -->
+                  <div v-for="m in visibleModels(p)" :key="m.id" class="model-item" :class="{ 'model-non-chat': isNonChat(m) }">
                     <img v-if="m.icon" class="model-icon" :src="m.icon" :alt="m.name || m.id" loading="lazy" @error="($event.target.style.display = 'none')" />
                     <!-- 倍率直接写进模型名这一整串文本：`GLM-5.3 · x0.79`。
                          名字只出现一次，倍率跟在名字后面；上游没给倍率就
@@ -237,7 +240,25 @@
                     <!-- 上下文窗口：上游给了就显示长度，没给明说「未知」。
                          标准 OpenAI /models 大多不含这个字段，所以「未知」是常态，
                          让这一格空着反而让人以为刷新坏了。 -->
-                    <span class="model-ctx" :title="contextTitle(m)">{{ contextText(m) }}</span>
+                    <!-- 上下文：有多种档位时给一个真正能「选」的下拉，选哪档就
+                         用哪档对应的调用 id（默认档=主 id，其余=档位别名 id）。
+                         只有单一档位（或上游没声明档位）时维持原来的文字展示。 -->
+                    <el-select
+                      v-if="contextSelectorVisible(p, m)"
+                      class="model-ctx-select"
+                      :model-value="selectedContext(p, m)"
+                      size="small"
+                      :title="contextTitle(m)"
+                      @change="(v) => setContext(p, m, v)"
+                    >
+                      <el-option
+                        v-for="tier in contextOptions(m)"
+                        :key="tier"
+                        :label="tierOptionLabel(m, tier)"
+                        :value="tier"
+                      />
+                    </el-select>
+                    <span v-else class="model-ctx" :title="contextTitle(m)">{{ contextText(m) }}</span>
                     <!-- 能力标记同样是上游事实，不猜 -->
                     <span v-if="m.images || m.reasoning || m.tools" class="model-caps">
                       <span v-if="m.tools" title="支持工具调用">工具</span>
@@ -1048,6 +1069,98 @@ function contextTitle(m) {
   }
   if (Number.isFinite(n) && n > 0) return `上下文窗口 ${m.context} tokens`
   return '上游未提供该模型的上下文窗口长度'
+}
+
+// ---------------------------------------------------------------------------
+// 上下文档位选择器（Providers 页）
+//
+// 后端 expandContextTierModels 把多档模型展开成别名 id：
+//   glm-5.3（默认档 300K）/ glm-5.3-600k / glm-5.3-1m
+// 每个别名都映射回上游真名。若把它们各渲染成一行，用户会以为这是三个不同
+// 模型。这里改成「一个基础模型一行 + 一个上下文下拉」：
+//   - 列表里隐藏所有带 context_tier_of 的别名行；
+//   - 基础行的上下文格子换成一个下拉，列出 context_options 里的每个档位；
+//   - 选中某档后显示「调用时用这个 id」，并把别名 id 记下来。
+// 服务端完全不用改——它本来就认别名 id。
+// ---------------------------------------------------------------------------
+
+// 别名行的标记：expandContextTierModels 写入 baseId 到 context_tier_of。
+function isContextTierAlias(m) {
+  return Boolean(m && m.context_tier_of)
+}
+
+// 列表里实际要渲染的行：去掉全部档位别名行（它们并进基础行的下拉）。
+function visibleModels(p) {
+  const list = Array.isArray(p?.models) ? p.models : []
+  return list.filter((m) => !isContextTierAlias(m))
+}
+
+// 档位数值 → 别名后缀，与后端 contextTierLabel 保持完全一致
+// （300000 → 300k，1000000 → 1m）。两边算法一旦分叉，这里算出的 id
+// 就会在下拉里「选得到但调不通」，所以照抄同一套规则。
+function tierSuffix(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v) || v <= 0) return String(n)
+  if (v % 1000000 === 0) return `${v / 1000000}m`
+  if (v % 1000 === 0) return `${v / 1000}k`
+  return String(v)
+}
+
+// 某档位对应的「调用 id」：
+//   - 默认档（等于 m.context）→ 主 id，别名行本来就不生成；
+//   - 其它档 → `${m.id}-${suffix}`，且**必须真的在该平台的模型表里存在**，
+//     否则返回 null，避免下拉里凭空造出一个调不通的 id。
+function tierCallId(p, m, tier) {
+  const value = Number(tier)
+  const base = Number(m?.context)
+  if (Number.isFinite(base) && value === base) return m.id
+  const alias = `${m.id}-${tierSuffix(value)}`
+  const exists = Array.isArray(p?.models) && p.models.some((x) => x && x.id === alias)
+  return exists ? alias : null
+}
+
+// 下拉里每一档的显示文案：`300K（默认）` / `1M`。
+function tierOptionLabel(m, tier) {
+  const v = fmtTokens(tier)
+  const base = Number(m?.context)
+  return Number.isFinite(base) && Number(tier) === base ? `${v}（默认）` : v
+}
+
+// 是否给这个模型显示「上下文」下拉：至少两个档位，且除默认档外至少还有一个
+// 档位的别名 id 真的存在于模型表里（否则下拉里全是调不通的选项，不如维持文字）。
+function contextSelectorVisible(p, m) {
+  const opts = contextOptions(m)
+  if (opts.length < 2) return false
+  const base = Number(m?.context)
+  return opts.some((tier) => {
+    if (Number.isFinite(base) && Number(tier) === base) return false
+    return Boolean(tierCallId(p, m, tier))
+  })
+}
+
+// 当前选中的档位（按 provider + 模型 id 记忆）。默认落在模型自身的默认档；
+// 找不到默认档就取第一个档位。用户在下拉里选过就以用户的选择为准。
+const contextChoice = ref({}) // key: `${providerId}::${modelId}` -> tier 数值
+function contextKey(p, m) {
+  return `${p?.id || ''}::${m?.id || ''}`
+}
+function selectedContext(p, m) {
+  const key = contextKey(p, m)
+  if (contextChoice.value[key] !== undefined) return contextChoice.value[key]
+  const opts = contextOptions(m)
+  const base = Number(m?.context)
+  if (Number.isFinite(base) && opts.includes(base)) return base
+  return opts[0]
+}
+function setContext(p, m, tier) {
+  const value = Number(tier)
+  contextChoice.value = { ...contextChoice.value, [contextKey(p, m)]: value }
+  const id = tierCallId(p, m, value)
+  if (id) {
+    ElMessage.success(`「${m.name || m.id}」已切到 ${fmtTokens(value)} 上下文，调用时使用模型 id： ${id}`)
+  } else {
+    ElMessage.warning(`该档位（${fmtTokens(value)}）的别名 id 暂不在模型表中，请先刷新模型列表`)
+  }
 }
 
 // 非对话模型（补全 / 生图）仍留在路由表里可点名，但在列表里淡化，

@@ -959,6 +959,25 @@ body::before {
   font-size: 10.5px;
   color: var(--ink-3);
 }
+/* 上下文下拉：模型行里的紧凑「档位选择器」。只改宽度，让它不撑破行，
+   视觉上仍是一枚小控件（与 .model-ctx 同色系）。 */
+.model-ctx-select {
+  flex-shrink: 0;
+  width: 108px;
+}
+.model-ctx-select .el-select__wrapper {
+  min-height: 22px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  box-shadow: none;
+  background: transparent;
+  border: 1px solid var(--rule-soft);
+  border-radius: 4px;
+}
+.model-ctx-select:hover .el-select__wrapper {
+  border-color: var(--rule);
+}
 /* 能力标记：全部来自上游的能力开关字段，不是网关推断的 */
 .model-caps {
   flex-shrink: 0;
